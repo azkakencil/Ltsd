@@ -279,6 +279,7 @@ class CameraGlVideoRecorder(
         val info = MediaCodec.BufferInfo()
         val pcmChunk = ByteArray(4096)
         val audioStartNs = System.nanoTime()
+        MicOptions.apply(recorder)
         runCatching { recorder.startRecording() }
 
         while (recording.get()) {
