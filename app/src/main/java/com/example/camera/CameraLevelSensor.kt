@@ -16,6 +16,7 @@ import kotlin.math.atan2
  */
 class CameraLevelSensor(
     context: Context,
+    private val sensorDelay: Int = SensorManager.SENSOR_DELAY_UI,
     private val onRollDegreesChanged: (Float) -> Unit
 ) : SensorEventListener {
 
@@ -33,7 +34,7 @@ class CameraLevelSensor(
         registered = sensorManager?.registerListener(
             this,
             gravitySensor,
-            SensorManager.SENSOR_DELAY_UI
+            sensorDelay
         ) == true
     }
 
@@ -53,6 +54,8 @@ class CameraLevelSensor(
             Surface.ROTATION_270 -> rawY to -rawX
             else -> rawX to rawY
         }
+        // Ponsel menghadap lantai/langit: sudut roll tidak bisa dipercaya, tahan nilai terakhir.
+        if (rx * rx + ry * ry < 9f) return
         // Roll angle relative to portrait upright horizon
         val angleDeg = Math.toDegrees(atan2(rx.toDouble(), ry.toDouble())).toFloat()
         val delta = angleDeg - smoothedDeg
