@@ -304,3 +304,269 @@ private fun TopNavCapsule(
         }
     }
 }
+
+/** Tampilan satu kontrol cepat: ikon, label, nilai saat ini, dan status aktif. */
+private data class ControlVisual(
+    val icon: ImageVector,
+    val label: String,
+    val value: String,
+    val isActive: Boolean
+)
+
+private fun resolveControlVisual(
+    control: CameraQuickControl,
+    state: CameraUiState,
+    isIndonesian: Boolean
+): ControlVisual {
+    fun text(id: String, en: String) = if (isIndonesian) id else en
+    fun onOff(on: Boolean) = if (on) text("Aktif", "On") else text("Mati", "Off")
+    val label = text(control.labelId, control.labelEn)
+    fun toggle(icon: ImageVector, on: Boolean) = ControlVisual(icon, label, onOff(on), on)
+    fun choice(icon: ImageVector, value: String, active: Boolean = false) =
+        ControlVisual(icon, label, value, active)
+
+    return when (control) {
+        CameraQuickControl.NIGHT_MODE ->
+            toggle(Icons.Rounded.NightsStay, state.extensionMode == CameraExtensionMode.NIGHT)
+        CameraQuickControl.FLASH -> when (state.flashMode) {
+            CameraFlashMode.OFF -> choice(Icons.Rounded.FlashOff, onOff(false))
+            CameraFlashMode.AUTO -> choice(Icons.Rounded.FlashAuto, "Auto", true)
+            CameraFlashMode.ON -> choice(Icons.Rounded.FlashOn, onOff(true), true)
+            CameraFlashMode.TORCH -> choice(Icons.Rounded.FlashlightOn, text("Senter", "Torch"), true)
+        }
+        CameraQuickControl.HDR_MODE ->
+            toggle(Icons.Rounded.HdrOn, state.extensionMode == CameraExtensionMode.HDR)
+        CameraQuickControl.LIVE_PHOTO ->
+            toggle(Icons.Rounded.MotionPhotosOn, state.isLivePhotoEnabled)
+        CameraQuickControl.STABILIZER ->
+            toggle(Icons.Rounded.VideoStable, state.isStabilizationEnabled)
+        CameraQuickControl.COLOR_FILTER ->
+            toggle(Icons.Rounded.Tonality, state.selectedLutId != null)
+        CameraQuickControl.LOG_PROFILE ->
+            toggle(Icons.Rounded.ShowChart, state.isLogProfileEnabled)
+        CameraQuickControl.TIMER -> choice(
+            Icons.Rounded.Timer,
+            if (state.timerSeconds == 0) onOff(false) else "${state.timerSeconds}s",
+            state.timerSeconds > 0
+        )
+        CameraQuickControl.EXPOSURE -> choice(
+            Icons.Rounded.Exposure,
+            if (state.exposureSteps > 0) "+${state.exposureSteps}" else "${state.exposureSteps}",
+            state.exposureSteps != 0
+        )
+        CameraQuickControl.RATIO -> choice(Icons.Rounded.AspectRatio, state.aspectRatio.label)
+        CameraQuickControl.RESOLUTION -> choice(
+            Icons.Rounded.PhotoSizeSelectLarge,
+            text(state.resolutionTier.labelId, state.resolutionTier.labelEn)
+        )
+        CameraQuickControl.GRID -> toggle(Icons.Rounded.GridOn, state.showGrid)
+        CameraQuickControl.LEVEL -> toggle(Icons.Rounded.Straighten, state.showLevel)
+        CameraQuickControl.FOCUS_LOCK ->
+            toggle(if (state.aeAfLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen, state.aeAfLocked)
+        CameraQuickControl.FORMAT -> choice(Icons.Rounded.HighQuality, state.photoFormat.label)
+        CameraQuickControl.FRAME_RATE -> choice(Icons.Rounded.Speed, "${state.frameRateFps} fps")
+        CameraQuickControl.ZOOM_CURVE -> choice(
+            Icons.Rounded.AutoFixHigh,
+            text(state.zoomCurve.labelId, state.zoomCurve.labelEn)
+        )
+    }
+}
+
+/** Lembar bawah berisi semua kontrol dan pengaturan kamera. */
+@Composable
+fun CameraControlsTraySheet(
+    state: CameraUiState,
+    isIndonesian: Boolean,
+    reduceBlur: Boolean,
+    onControlClick: (CameraQuickControl) -> Unit,
+    onExposureStepsChange: (Int) -> Unit,
+    onExtensionModeChange: (CameraExtensionMode) -> Unit,
+    onSaveModeChange: (CameraSaveMode) -> Unit,
+    onToggleVolumeShutter: () -> Unit,
+    onToggleLivePhotoAudio: () -> Unit,
+    onLivePhotoDurationChange: (Int) -> Unit,
+    onLivePhotoQualityChange: (LivePhotoQuality) -> Unit,
+    onToggleLivePhotoSaveAsLive: () -> Unit,
+    onToggleLivePhotoBatterySaver: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    fun text(id: String, en: String) = if (isIndonesian) id else en
+
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        // Ketuk area gelap untuk menutup.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color(0x66000000))
+                .clickable(onClick = onDismiss)
+        )
+        Surface(
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            color = if (reduceBlur) IosSheetLite else IosSheetGlass,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 520.dp)
+                .testTag("camera_controls_tray")
+        ) {
+            Column(
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text("Kontrol Kamera", "Camera Controls"),
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Icon(
+                        Icons.Rounded.Close,
+                        text("Tutup", "Close"),
+                        tint = Color.White,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable(onClick = onDismiss)
+                    )
+                }
+
+                CameraQuickControl.ALL_TRAY_CONTROLS.chunked(3).forEach { rowControls ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowControls.forEach { control ->
+                            val visual = resolveControlVisual(control, state, isIndonesian)
+                            val tint = if (visual.isActive) LiveGold else Color.White
+                            Surface(
+                                onClick = { onControlClick(control) },
+                                shape = RoundedCornerShape(18.dp),
+                                color = IosCardSurface,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("tray_${control.name}")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Icon(visual.icon, null, tint = tint, modifier = Modifier.size(22.dp))
+                                    Text(visual.label, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(visual.value, color = tint.copy(alpha = 0.7f), fontSize = 10.sp, maxLines = 1)
+                                }
+                            }
+                        }
+                        repeat(3 - rowControls.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+
+                val aeRange = state.selectedLens?.aeCompensationRange
+                if (aeRange != null && aeRange.lower < aeRange.upper) {
+                    Column {
+                        Text("Exposure: ${state.exposureSteps}", color = Color.White, fontSize = 13.sp)
+                        Slider(
+                            value = state.exposureSteps.toFloat(),
+                            onValueChange = { onExposureStepsChange(it.roundToInt()) },
+                            valueRange = aeRange.lower.toFloat()..aeRange.upper.toFloat()
+                        )
+                    }
+                }
+
+                TrayOptions(
+                    title = text("Mode foto", "Photo mode"),
+                    options = CameraExtensionMode.entries.map { it to text(it.labelId, it.labelEn) },
+                    selected = state.extensionMode,
+                    onSelect = onExtensionModeChange
+                )
+                TrayOptions(
+                    title = text("Simpan", "Save"),
+                    options = listOf(
+                        CameraSaveMode.LUT_AND_ORIGINAL to text("LUT + Asli", "LUT + Original"),
+                        CameraSaveMode.LUT_ONLY to text("LUT saja", "LUT only"),
+                        CameraSaveMode.ORIGINAL_ONLY to text("Asli saja", "Original only")
+                    ),
+                    selected = state.saveMode,
+                    onSelect = onSaveModeChange
+                )
+                TrayToggle(text("Tombol volume sebagai shutter", "Volume button shutter"), state.volumeShutterEnabled, isIndonesian, onToggleVolumeShutter)
+
+                if (state.isLivePhotoEnabled) {
+                    TrayOptions(
+                        title = text("Durasi FotoLive", "Live duration"),
+                        options = listOf(2 to "2s", 3 to "3s", 4 to "4s"),
+                        selected = state.livePhotoDurationSec,
+                        onSelect = onLivePhotoDurationChange
+                    )
+                    TrayOptions(
+                        title = text("Kualitas FotoLive", "Live quality"),
+                        options = LivePhotoQuality.entries.map { it to text(it.labelId, it.labelEn) },
+                        selected = state.livePhotoQuality,
+                        onSelect = onLivePhotoQualityChange
+                    )
+                    TrayToggle(text("Rekam suara", "Record audio"), state.livePhotoAudioEnabled, isIndonesian, onToggleLivePhotoAudio)
+                    TrayToggle(text("Simpan sebagai FotoLive", "Save as Live Photo"), state.livePhotoSaveAsLive, isIndonesian, onToggleLivePhotoSaveAsLive)
+                    TrayToggle(text("Hemat baterai", "Battery saver"), state.livePhotoBatterySaver, isIndonesian, onToggleLivePhotoBatterySaver)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> TrayOptions(
+    title: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, color = Color.White, fontSize = 13.sp)
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            options.forEach { (value, label) ->
+                Surface(
+                    onClick = { onSelect(value) },
+                    shape = CircleShape,
+                    color = if (value == selected) TopActiveBlue else IosCardSurface
+                ) {
+                    Text(
+                        label,
+                        color = if (value == selected) Color.Black else Color.White,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrayToggle(title: String, checked: Boolean, isIndonesian: Boolean, onToggle: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(IosCardSurface)
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(title, color = Color.White, fontSize = 13.sp)
+        Text(
+            if (checked) { if (isIndonesian) "Aktif" else "On" } else { if (isIndonesian) "Mati" else "Off" },
+            color = if (checked) LiveGold else Color.White,
+            fontSize = 13.sp
+        )
+    }
+}
