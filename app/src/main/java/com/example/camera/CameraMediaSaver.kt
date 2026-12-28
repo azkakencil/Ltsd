@@ -88,7 +88,8 @@ object CameraMediaSaver {
         isFrontMirrored: Boolean,
         nightToneBoost: Float = 0f,
         hdrToneBoost: Float = 0f,
-        ultraDetailClarity: Boolean = true
+        ultraDetailClarity: Boolean = true,
+        watermark: WatermarkStyle = WatermarkStyle.OFF
     ): CameraCaptureSaveResult = withContext(Dispatchers.IO) {
         if (!hasAvailableStorage(context)) {
             return@withContext CameraCaptureSaveResult(
@@ -117,6 +118,7 @@ object CameraMediaSaver {
 
         val canFastWriteRawBytes = shouldSaveOriginal &&
             !shouldSaveLut &&
+            watermark == WatermarkStyle.OFF &&
             !ultraDetailClarity &&
             photoFormat == CameraPhotoFormat.JPEG &&
             aspectRatio == CameraAspectRatio.RATIO_4_3 &&
@@ -175,13 +177,17 @@ object CameraMediaSaver {
 
         if (shouldSaveOriginal) {
             origUri = if (framedBitmap != null) {
-                writeImageBitmapToGallery(
+                // Salinan terpisah supaya LUT nanti tidak ikut mewarnai watermark.
+                val marked = PhotoWatermark.render(framedBitmap, watermark)
+                val uri = writeImageBitmapToGallery(
                     context = context,
                     baseName = "LUTSTUDIO_${stamp}_ORIG",
-                    bitmap = framedBitmap,
+                    bitmap = marked ?: framedBitmap,
                     format = photoFormat,
                     exifSnapshot = exifSnapshot
                 )
+                marked?.recycle()
+                uri
             } else {
                 writeJpegBytesToGallery(context, "LUTSTUDIO_${stamp}_ORIG.jpg", jpegBytes)
             }
@@ -196,13 +202,15 @@ object CameraMediaSaver {
                     skinToneProtection = skinToneProtection
                 )
             }
+            val marked = PhotoWatermark.render(framedBitmap, watermark)
             lutUri = writeImageBitmapToGallery(
                 context = context,
                 baseName = "LUTSTUDIO_${stamp}_LUT",
-                bitmap = framedBitmap,
+                bitmap = marked ?: framedBitmap,
                 format = photoFormat,
                 exifSnapshot = exifSnapshot
             )
+            marked?.recycle()
         }
 
         val thumb = framedBitmap?.let { createCompactThumbnail(it, 240) }
