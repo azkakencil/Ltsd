@@ -64,6 +64,9 @@ class CameraController(
     private var previewSize: Size = Size(1280, 960)
     private var isRecordingMode: Boolean = false
     private var stabilizationEnabled: Boolean = true
+    private var hardwareEisEnabled: Boolean = true
+    private var vendorSessionType: Int = 0
+    private var antibandingMode: Int = CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO
     private var nightLowLightHint: Boolean = false
     private var hdrSceneHint: Boolean = false
     private var supportedSceneModes: IntArray = intArrayOf()
@@ -244,19 +247,24 @@ class CameraController(
             }
 
             override fun onConfigureFailed(session: CameraCaptureSession) {
-                onError("Camera session configuration failed", false)
+                if (vendorSessionType != 0) {
+                    vendorSessionType = 0
+                    createCaptureSession(camera, lens, gen)
+                } else {
+                    onError("Camera session configuration failed", false)
+                }
             }
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && lens.physicalCameraId != null) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && (lens.physicalCameraId != null || vendorSessionType != 0)) {
             runCatching {
                 val outConfigs = targets.map { target ->
                     OutputConfiguration(target).apply {
-                        setPhysicalCameraId(lens.physicalCameraId)
+                        if (lens.physicalCameraId != null) setPhysicalCameraId(lens.physicalCameraId)
                     }
                 }
                 val sessionConfig = SessionConfiguration(
-                    SessionConfiguration.SESSION_REGULAR,
+                    if (vendorSessionType != 0) vendorSessionType else SessionConfiguration.SESSION_REGULAR,
                     outConfigs,
                     { runnable -> handler.post(runnable) },
                     callback
@@ -284,6 +292,8 @@ class CameraController(
         } else {
             runCatching { builder.set(CaptureRequest.SCALER_CROP_REGION, computeZoomCropRect(lens.activeArraySize, clampedZoom)) }
         }
+
+        runCatching { builder.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, antibandingMode) }
 
         if (!isStillCapture) {
             targetFpsRange?.let { fps ->
@@ -348,7 +358,11 @@ class CameraController(
                 runCatching {
                     builder.set(
                         CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                        CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                        if (hardwareEisEnabled) {
+                            CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                        } else {
+                            CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+                        }
                     )
                 }
             }
@@ -436,13 +450,31 @@ class CameraController(
         updateRepeatingRequest()
     }
 
+    /** Membangun ulang sesi dengan ID sesi vendor. Kembali ke standar bila ditolak HP. */
+    fun setVendorSessionType(type: Int) {
+        if (type == vendorSessionType) return
+        vendorSessionType = type
+        val camera = cameraDevice ?: return
+        val lens = activeLens ?: return
+        runCatching { captureSession?.close() }
+        captureSession = null
+        previewBuilder = null
+        createCaptureSession(camera, lens, openGeneration)
+    }
+
+    fun setAntibandingMode(mode: Int) {
+        antibandingMode = mode
+        updateRepeatingRequest()
+    }
+
     fun setRecordingMode(enabled: Boolean) {
         isRecordingMode = enabled
         updateRepeatingRequest()
     }
 
-    fun setStabilizationEnabled(enabled: Boolean) {
+    fun setStabilizationEnabled(enabled: Boolean, hardwareEis: Boolean = true) {
         stabilizationEnabled = enabled
+        hardwareEisEnabled = hardwareEis
         updateRepeatingRequest()
     }
 
