@@ -413,6 +413,7 @@ class LivePhotoRingBufferEngine(
         val codec = audioEncoder ?: return
         val info = MediaCodec.BufferInfo()
         val pcmChunk = ByteArray(4096)
+        MicOptions.apply(recorder)
         runCatching { recorder.startRecording() }
 
         while (running.get()) {
