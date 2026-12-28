@@ -136,6 +136,18 @@ class CameraGlRenderer(
         glSurfaceViewRef?.requestRender()
     }
 
+    @Volatile private var horizonRollDeg: Float = 0f
+    @Volatile private var horizonMaxDeg: Float = 0f
+    private val horizonMatrix = FloatArray(16)
+    private val combinedMatrix = FloatArray(16)
+
+    /** maxDeg 0 = mati, 45 = koreksi sampai ±45°, 180 = kunci 360°. */
+    fun updateHorizonLock(rollDeg: Float, maxDeg: Float) {
+        horizonRollDeg = rollDeg.coerceIn(-maxDeg, maxDeg)
+        horizonMaxDeg = maxDeg
+        glSurfaceViewRef?.requestRender()
+    }
+
     fun updateStabilization(active: Boolean, shiftX: Float = 0f, shiftY: Float = 0f, rollRad: Float = 0f) {
         stabilizationActive = active
         if (active) {
@@ -209,6 +221,22 @@ class CameraGlRenderer(
     fun requestPreviewSnapshot(maxDim: Int = 512, onResult: (Bitmap?) -> Unit) {
         pendingSnapshotMaxDim = maxDim.coerceIn(64, 1080)
         pendingSnapshotCallback = onResult
+        glSurfaceViewRef?.requestRender()
+    }
+
+    @Volatile private var pendingHistogramCallback: ((Bitmap?) -> Unit)? = null
+
+    /** Jalur terpisah agar tidak menimpa snapshot untuk pergantian lensa. */
+    fun requestHistogramFrame(onResult: (Bitmap?) -> Unit) {
+        pendingHistogramCallback = onResult
+        glSurfaceViewRef?.requestRender()
+    }
+
+    @Volatile private var focusPeaking = false
+    private var displayPass = false
+
+    fun updateFocusPeaking(enabled: Boolean) {
+        focusPeaking = enabled
         glSurfaceViewRef?.requestRender()
     }
 
@@ -360,13 +388,22 @@ class CameraGlRenderer(
         }
 
         GLES20.glViewport(0, 0, viewWidth, viewHeight)
+        // Peaking hanya untuk layar, tidak ikut terekam.
+        displayPass = true
         drawQuad(targetW = viewWidth, targetH = viewHeight)
+        displayPass = false
 
         val snapCb = pendingSnapshotCallback
         if (snapCb != null) {
             pendingSnapshotCallback = null
             val bmp = readDownscaledFrame(viewWidth, viewHeight, maxDim = pendingSnapshotMaxDim)
             snapCb(bmp)
+        }
+
+        val histogramCb = pendingHistogramCallback
+        if (histogramCb != null) {
+            pendingHistogramCallback = null
+            histogramCb(readDownscaledFrame(viewWidth, viewHeight, maxDim = 128))
         }
 
         val recorder = activeRecorder
@@ -504,6 +541,23 @@ class CameraGlRenderer(
             )
         }
 
+        val maxDeg = horizonMaxDeg
+        if (maxDeg > 0f && targetW > 0 && targetH > 0) {
+            val w = targetW.toFloat()
+            val h = targetH.toFloat()
+            // Zoom tetap (sesuai sudut terburuk) supaya gambar tidak "bernapas" saat diputar.
+            val diagonal = kotlin.math.sqrt(w * w + h * h) / minOf(w, h)
+            val cover = if (maxDeg >= 90f) diagonal else (0.7072f * (1f + maxOf(w, h) / minOf(w, h)))
+            val angle = if (mirrorHorizontal) -horizonRollDeg else horizonRollDeg
+            // Putar dalam ruang piksel agar tidak miring/gepeng.
+            Matrix.setIdentityM(horizonMatrix, 0)
+            Matrix.scaleM(horizonMatrix, 0, 1f / w, 1f / h, 1f)
+            Matrix.rotateM(horizonMatrix, 0, angle, 0f, 0f, 1f)
+            Matrix.scaleM(horizonMatrix, 0, w * cover, h * cover, 1f)
+            Matrix.multiplyMM(combinedMatrix, 0, horizonMatrix, 0, vertexMatrix, 0)
+            combinedMatrix.copyInto(vertexMatrix)
+        }
+
         GLES20.glUseProgram(programOes)
         val posLoc = GLES20.glGetAttribLocation(programOes, "aPos")
         val uvLoc = GLES20.glGetAttribLocation(programOes, "aUv")
@@ -540,6 +594,8 @@ class CameraGlRenderer(
         )
         GLES20.glUniform1f(GLES20.glGetUniformLocation(programOes, "uNightBoost"), nightBoost)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(programOes, "uHdrBoost"), hdrBoost)
+        val peak = if (focusPeaking && displayPass) 0.0018f else 0f
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(programOes, "uPeak"), peak, peak)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(programOes, "uLutSize"), lutSize.toFloat())
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -711,6 +767,17 @@ class CameraGlRenderer(
                 return outCol;
             }
 
+            uniform vec2 uPeak;
+
+            vec3 applyPeak(vec3 c) {
+                if (uPeak.x <= 0.0) return c;
+                vec3 w = vec3(0.299, 0.587, 0.114);
+                float a = dot(texture(uSource, vUv).rgb, w);
+                float dx = abs(a - dot(texture(uSource, vUv + vec2(uPeak.x, 0.0)).rgb, w));
+                float dy = abs(a - dot(texture(uSource, vUv + vec2(0.0, uPeak.y)).rgb, w));
+                return (dx + dy > 0.16) ? vec3(1.0, 0.15, 0.1) : c;
+            }
+
             void main() {
                 vec4 src = texture(uSource, vUv);
                 vec3 baseCol = applyToneAssist(src.rgb, uNightBoost, uHdrBoost);
@@ -718,7 +785,7 @@ class CameraGlRenderer(
                     baseCol = applyLogCurve(baseCol);
                 }
                 if (uIntensity <= 0.004) {
-                    fragColor = vec4(baseCol, 1.0);
+                    fragColor = vec4(applyPeak(baseCol), 1.0);
                     return;
                 }
                 vec3 scale = vec3((uLutSize - 1.0) / uLutSize);
@@ -726,7 +793,7 @@ class CameraGlRenderer(
                 vec3 graded = texture(uLut, clamp(baseCol, 0.0, 1.0) * scale + offset).rgb;
                 float skinW = uSkinProtect * computeSkinWeight(baseCol);
                 float effIntensity = uIntensity * (1.0 - 0.55 * skinW);
-                fragColor = vec4(mix(baseCol, graded, effIntensity), 1.0);
+                fragColor = vec4(applyPeak(mix(baseCol, graded, effIntensity)), 1.0);
             }
         """
 
@@ -789,6 +856,17 @@ class CameraGlRenderer(
                 return outCol;
             }
 
+            uniform vec2 uPeak;
+
+            vec3 applyPeak(vec3 c) {
+                if (uPeak.x <= 0.0) return c;
+                vec3 w = vec3(0.299, 0.587, 0.114);
+                float a = dot(texture2D(uSource, vUv).rgb, w);
+                float dx = abs(a - dot(texture2D(uSource, vUv + vec2(uPeak.x, 0.0)).rgb, w));
+                float dy = abs(a - dot(texture2D(uSource, vUv + vec2(0.0, uPeak.y)).rgb, w));
+                return (dx + dy > 0.16) ? vec3(1.0, 0.15, 0.1) : c;
+            }
+
             void main() {
                 vec4 src = texture2D(uSource, vUv);
                 vec3 baseCol = applyToneAssist(src.rgb, uNightBoost, uHdrBoost);
@@ -796,7 +874,7 @@ class CameraGlRenderer(
                     baseCol = applyLogCurve(baseCol);
                 }
                 if (uIntensity <= 0.004) {
-                    gl_FragColor = vec4(baseCol, 1.0);
+                    gl_FragColor = vec4(applyPeak(baseCol), 1.0);
                     return;
                 }
                 float maxSlice = uLutSize - 1.0;
@@ -812,7 +890,7 @@ class CameraGlRenderer(
                 vec3 graded = mix(g0, g1, frac);
                 float skinW = uSkinProtect * computeSkinWeight(baseCol);
                 float effIntensity = uIntensity * (1.0 - 0.55 * skinW);
-                gl_FragColor = vec4(mix(baseCol, graded, effIntensity), 1.0);
+                gl_FragColor = vec4(applyPeak(mix(baseCol, graded, effIntensity)), 1.0);
             }
         """
     }
