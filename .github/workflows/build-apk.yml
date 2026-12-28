@@ -52,7 +52,8 @@ jobs:
         run: |
           cd "$PROJECT_DIR"
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-configuration-cache --stacktrace
+          set -o pipefail
+          ./gradlew :app:assembleDebug --no-configuration-cache --stacktrace 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -76,7 +77,8 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           cd "$PROJECT_DIR"
-          KEYSTORE_PATH="$RUNNER_TEMP/upload.jks" ./gradlew :app:assembleRelease --no-configuration-cache --stacktrace
+          set -o pipefail
+          KEYSTORE_PATH="$RUNNER_TEMP/upload.jks" ./gradlew :app:assembleRelease --no-configuration-cache --stacktrace 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - uses: actions/upload-artifact@v7
         if: env.HAS_RELEASE_KEY == 'true'
@@ -84,3 +86,27 @@ jobs:
           name: LutStudio-release
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+
+      - name: Tampilkan penyebab error
+        if: failure()
+        run: |
+          LOG="$RUNNER_TEMP/build.log"
+          if [ ! -f "$LOG" ]; then
+            echo "::error::Gagal sebelum Gradle jalan. Cek step yang merah di atas."
+            exit 0
+          fi
+          {
+            echo '## Penyebab build gagal'
+            echo '```'
+            grep -E '^(e:|error:|ERROR:)' "$LOG" | head -50 || true
+            grep -A12 'What went wrong' "$LOG" | head -60 || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload log build
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-log
+          path: ${{ runner.temp }}/build.log
+          if-no-files-found: ignore
