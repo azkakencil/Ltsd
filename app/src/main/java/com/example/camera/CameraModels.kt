@@ -36,6 +36,17 @@ enum class CameraAspectRatio(val label: String, val widthRatio: Int, val heightR
     }
 }
 
+enum class StabilizerMode(val labelId: String, val labelEn: String) {
+    OFF("Mati", "Off"),
+    STANDARD("EIS", "EIS"),
+    SUPER("Super", "Super"),
+    GYRO("Halus (Gyro)", "Smooth (Gyro)"),
+    HORIZON_45("Horizon ±45°", "Horizon ±45°"),
+    HORIZON_360("Kunci 360°", "360° Lock");
+
+    val isHorizonLock: Boolean get() = this == HORIZON_45 || this == HORIZON_360
+}
+
 enum class CameraSaveMode {
     LUT_AND_ORIGINAL,
     LUT_ONLY,
@@ -93,11 +104,22 @@ data class ZoomPresetOption(
  * All quick-access controls shared between the Top Bar and the iOS 27 Settings Sheet.
  */
 /** Kurva percepatan untuk animasi zoom. [ease] memetakan waktu 0..1 ke progres 0..1. */
+/** Titik kendali kurva zoom buatan pengguna (Bezier 0 → y1 → y2 → 1). */
+object CustomZoomCurve {
+    @Volatile var y1: Float = 0f
+    @Volatile var y2: Float = 1f
+    fun ease(t: Float): Float {
+        val u = 1f - t
+        return (3f * u * u * t * y1 + 3f * u * t * t * y2 + t * t * t).coerceIn(0f, 1f)
+    }
+}
+
 enum class ZoomCurve(val labelId: String, val labelEn: String, val ease: (Float) -> Float) {
     SMOOTH("Halus", "Smooth", { t -> t * t * t * (t * (t * 6f - 15f) + 10f) }),
     LINEAR("Linear", "Linear", { t -> t }),
     CINEMATIC("Sinema", "Cinematic", { t -> if (t < 0.5f) 4f * t * t * t else 1f - 4f * (1f - t) * (1f - t) * (1f - t) }),
-    SNAPPY("Cepat", "Snappy", { t -> 1f - (1f - t) * (1f - t) * (1f - t) })
+    SNAPPY("Cepat", "Snappy", { t -> 1f - (1f - t) * (1f - t) * (1f - t) }),
+    CUSTOM("Kustom", "Custom", { t -> CustomZoomCurve.ease(t) })
 }
 
 enum class CameraQuickControl(
@@ -275,8 +297,32 @@ data class CameraUiState(
     val showZoomSlider: Boolean = false,
     // Other controls
     val isStabilizationEnabled: Boolean = true,
+    val stabilizerMode: StabilizerMode = StabilizerMode.SUPER,
     val isLogProfileEnabled: Boolean = false,
     val showGrid: Boolean = false,
+    val showCrosshair: Boolean = false,
+    val showHud: Boolean = false,
+    val focusPeaking: Boolean = false,
+    val zoomY1: Float = 0f,
+    val zoomY2: Float = 1f,
+    /** 0 = sesi standar. Nilai lain adalah ID sesi khusus vendor. */
+    val eisSessionType: Int = 0,
+    val liveStabilization: Boolean = false,
+    /** Flash layar kamera depan: 0 = mati, 1 = putih, 2 = hangat. */
+    val screenFlash: Int = 0,
+    val noiseSuppression: Boolean = false,
+    val glassPanel: Boolean = true,
+    /** Sisi pendek video rekaman dalam piksel. */
+    val videoShortSide: Int = 1080,
+    val mirrorFrontCamera: Boolean = true,
+    val shutterHaptic: Boolean = true,
+    /** Sama dengan nilai CONTROL_AE_ANTIBANDING_MODE: 1 = 50 Hz, 2 = 60 Hz, 3 = Auto. */
+    val antibandingMode: Int = 3,
+    /** Lama senter menyala sebelum jepret saat flash "Nyala". 0 = flash biasa. */
+    val flashPulseMs: Int = 0,
+    val flashBlinks: Int = 1,
+    val showHistogram: Boolean = false,
+    val watermarkStyle: WatermarkStyle = WatermarkStyle.OFF,
     val showLevel: Boolean = false,
     val volumeShutterEnabled: Boolean = true,
     val selectedLutId: String? = null,
