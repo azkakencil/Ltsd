@@ -119,6 +119,7 @@ object CameraMediaSaver {
         val canFastWriteRawBytes = shouldSaveOriginal &&
             !shouldSaveLut &&
             watermark == WatermarkStyle.OFF &&
+            ColorStyle.isNeutral &&
             !ultraDetailClarity &&
             photoFormat == CameraPhotoFormat.JPEG &&
             aspectRatio == CameraAspectRatio.RATIO_4_3 &&
@@ -176,6 +177,7 @@ object CameraMediaSaver {
         }
 
         if (shouldSaveOriginal) {
+            if (!shouldSaveLut) framedBitmap?.let { ColorStyle.applyInPlace(it) }
             origUri = if (framedBitmap != null) {
                 // Salinan terpisah supaya LUT nanti tidak ikut mewarnai watermark.
                 val marked = PhotoWatermark.render(framedBitmap, watermark)
@@ -202,6 +204,7 @@ object CameraMediaSaver {
                     skinToneProtection = skinToneProtection
                 )
             }
+            ColorStyle.applyInPlace(framedBitmap)
             val marked = PhotoWatermark.render(framedBitmap, watermark)
             lutUri = writeImageBitmapToGallery(
                 context = context,
