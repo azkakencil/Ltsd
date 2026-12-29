@@ -1,5 +1,9 @@
 package com.example.ui.camera
 
+import com.example.camera.MicOptions
+import com.example.camera.CustomZoomCurve
+import com.example.camera.WatermarkStyle
+import com.example.camera.StabilizerMode
 import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
@@ -10,6 +14,7 @@ import android.util.Size
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.camera.ZoomCurve
 import com.example.camera.CameraAspectRatio
 import com.example.camera.CameraCaptureMode
 import com.example.camera.CameraExtensionMode
@@ -58,7 +63,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             zoomCurve = com.example.camera.ZoomCurve.values()
                 .firstOrNull { it.name == prefs.getString("zoom_curve", null) }
                 ?: com.example.camera.ZoomCurve.SMOOTH
-        )
+        ).let(::restoreSettings)
     )
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
 
@@ -83,6 +88,85 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         refreshGalleryItems()
+        viewModelScope.launch {
+            var last: List<Any>? = null
+            _uiState.collect { state ->
+                val now = listOf<Any>(
+                    state.showGrid, state.showLevel, state.showCrosshair, state.showHistogram,
+                    state.showHud, state.focusPeaking, state.mirrorFrontCamera, state.shutterHaptic,
+                    state.volumeShutterEnabled, state.antibandingMode, state.flashPulseMs,
+                    state.flashBlinks, state.videoShortSide, state.watermarkStyle,
+                    state.stabilizerMode, state.saveMode, state.zoomY1, state.zoomY2,
+                    state.liveStabilization, state.screenFlash, state.noiseSuppression, state.glassPanel
+                )
+                if (now != last) {
+                    last = now
+                    saveSettings(state)
+                }
+            }
+        }
+    }
+
+    private fun restoreSettings(d: CameraUiState): CameraUiState {
+        val stabilizer = StabilizerMode.entries
+            .firstOrNull { it.name == prefs.getString("set_stabilizer", null) } ?: d.stabilizerMode
+        CustomZoomCurve.y1 = prefs.getFloat("set_zoom_y1", d.zoomY1)
+        CustomZoomCurve.y2 = prefs.getFloat("set_zoom_y2", d.zoomY2)
+        MicOptions.noiseSuppression = prefs.getBoolean("set_noise", d.noiseSuppression)
+        return d.copy(
+            zoomY1 = CustomZoomCurve.y1,
+            zoomY2 = CustomZoomCurve.y2,
+            liveStabilization = prefs.getBoolean("set_live_stab", d.liveStabilization),
+            screenFlash = prefs.getInt("set_screen_flash", d.screenFlash),
+            noiseSuppression = MicOptions.noiseSuppression,
+            glassPanel = prefs.getBoolean("set_glass", d.glassPanel),
+            showGrid = prefs.getBoolean("set_grid", d.showGrid),
+            showLevel = prefs.getBoolean("set_level", d.showLevel),
+            showCrosshair = prefs.getBoolean("set_crosshair", d.showCrosshair),
+            showHistogram = prefs.getBoolean("set_histogram", d.showHistogram),
+            showHud = prefs.getBoolean("set_hud", d.showHud),
+            focusPeaking = prefs.getBoolean("set_peaking", d.focusPeaking),
+            mirrorFrontCamera = prefs.getBoolean("set_mirror", d.mirrorFrontCamera),
+            shutterHaptic = prefs.getBoolean("set_haptic", d.shutterHaptic),
+            volumeShutterEnabled = prefs.getBoolean("set_volume", d.volumeShutterEnabled),
+            antibandingMode = prefs.getInt("set_antibanding", d.antibandingMode),
+            flashPulseMs = prefs.getInt("set_flash_ms", d.flashPulseMs),
+            flashBlinks = prefs.getInt("set_flash_blinks", d.flashBlinks),
+            videoShortSide = prefs.getInt("set_video_size", d.videoShortSide),
+            watermarkStyle = WatermarkStyle.entries
+                .firstOrNull { it.name == prefs.getString("set_watermark", null) } ?: d.watermarkStyle,
+            stabilizerMode = stabilizer,
+            isStabilizationEnabled = stabilizer != StabilizerMode.OFF,
+            saveMode = CameraSaveMode.entries
+                .firstOrNull { it.name == prefs.getString("set_save_mode", null) } ?: d.saveMode
+        )
+    }
+
+    private fun saveSettings(s: CameraUiState) {
+        prefs.edit()
+            .putFloat("set_zoom_y1", s.zoomY1)
+            .putFloat("set_zoom_y2", s.zoomY2)
+            .putBoolean("set_live_stab", s.liveStabilization)
+            .putInt("set_screen_flash", s.screenFlash)
+            .putBoolean("set_noise", s.noiseSuppression)
+            .putBoolean("set_glass", s.glassPanel)
+            .putBoolean("set_grid", s.showGrid)
+            .putBoolean("set_level", s.showLevel)
+            .putBoolean("set_crosshair", s.showCrosshair)
+            .putBoolean("set_histogram", s.showHistogram)
+            .putBoolean("set_hud", s.showHud)
+            .putBoolean("set_peaking", s.focusPeaking)
+            .putBoolean("set_mirror", s.mirrorFrontCamera)
+            .putBoolean("set_haptic", s.shutterHaptic)
+            .putBoolean("set_volume", s.volumeShutterEnabled)
+            .putInt("set_antibanding", s.antibandingMode)
+            .putInt("set_flash_ms", s.flashPulseMs)
+            .putInt("set_flash_blinks", s.flashBlinks)
+            .putInt("set_video_size", s.videoShortSide)
+            .putString("set_watermark", s.watermarkStyle.name)
+            .putString("set_stabilizer", s.stabilizerMode.name)
+            .putString("set_save_mode", s.saveMode.name)
+            .apply()
     }
 
     fun detectHardwareIfNeeded() {
@@ -310,6 +394,23 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(flashMode = next) }
     }
 
+    fun setFlashMode(mode: CameraFlashMode, isIndonesian: Boolean = true) {
+        if (mode != CameraFlashMode.OFF && _uiState.value.selectedLens?.hasFlash != true) {
+            postStatus(if (isIndonesian) "Flash tidak tersedia pada lensa ini" else "Flash unavailable on this lens")
+            return
+        }
+        _uiState.update { it.copy(flashMode = mode) }
+    }
+
+    fun setTimerSeconds(seconds: Int) {
+        _uiState.update { it.copy(timerSeconds = seconds) }
+    }
+
+    fun setZoomCurve(curve: ZoomCurve) {
+        prefs.edit().putString("zoom_curve", curve.name).apply()
+        _uiState.update { it.copy(zoomCurve = curve) }
+    }
+
     fun cycleTimer() {
         _uiState.update { state ->
             val next = when (state.timerSeconds) {
@@ -458,7 +559,117 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleStabilizer() {
-        _uiState.update { it.copy(isStabilizationEnabled = !it.isStabilizationEnabled) }
+        _uiState.update {
+            val next = if (it.isStabilizationEnabled) StabilizerMode.OFF else StabilizerMode.SUPER
+            it.copy(stabilizerMode = next, isStabilizationEnabled = next != StabilizerMode.OFF)
+        }
+    }
+
+    fun setCustomZoomCurve(y1: Float, y2: Float) {
+        CustomZoomCurve.y1 = y1
+        CustomZoomCurve.y2 = y2
+        _uiState.update { it.copy(zoomY1 = y1, zoomY2 = y2) }
+    }
+
+    fun setEisSessionType(type: Int) {
+        _uiState.update { it.copy(eisSessionType = type) }
+    }
+
+    fun toggleLiveStabilization() {
+        _uiState.update { it.copy(liveStabilization = !it.liveStabilization) }
+    }
+
+    fun setScreenFlash(mode: Int) {
+        _uiState.update { it.copy(screenFlash = mode) }
+    }
+
+    fun toggleNoiseSuppression() {
+        MicOptions.noiseSuppression = !_uiState.value.noiseSuppression
+        _uiState.update { it.copy(noiseSuppression = MicOptions.noiseSuppression) }
+    }
+
+    fun toggleGlassPanel() {
+        _uiState.update { it.copy(glassPanel = !it.glassPanel) }
+    }
+
+    /** Semua pengaturan tersimpan sebagai JSON. */
+    fun exportConfig(): String {
+        val json = org.json.JSONObject()
+        prefs.all.forEach { (key, value) -> if (key.startsWith("set_")) json.put(key, value) }
+        return json.toString(2)
+    }
+
+    /** Mengembalikan false bila berkas bukan config yang valid. */
+    fun importConfig(text: String): Boolean = runCatching {
+        val json = org.json.JSONObject(text)
+        val defaults = CameraUiState()
+        val editor = prefs.edit()
+        val floatKeys = setOf("set_zoom_y1", "set_zoom_y2")
+        val intKeys = setOf("set_antibanding", "set_flash_ms", "set_flash_blinks", "set_video_size", "set_screen_flash")
+        val stringKeys = setOf("set_watermark", "set_stabilizer", "set_save_mode")
+        var count = 0
+        json.keys().forEach { key ->
+            if (!key.startsWith("set_")) return@forEach
+            when (key) {
+                in floatKeys -> editor.putFloat(key, json.getDouble(key).toFloat().coerceIn(-0.5f, 1.5f))
+                in intKeys -> editor.putInt(key, json.getInt(key))
+                in stringKeys -> editor.putString(key, json.getString(key))
+                else -> editor.putBoolean(key, json.getBoolean(key))
+            }
+            count++
+        }
+        require(count > 0 && defaults.videoShortSide > 0)
+        editor.apply()
+        _uiState.update { restoreSettings(it) }
+        true
+    }.getOrDefault(false)
+
+    fun toggleFocusPeaking() {
+        _uiState.update { it.copy(focusPeaking = !it.focusPeaking) }
+    }
+
+    fun setVideoShortSide(size: Int) {
+        _uiState.update { it.copy(videoShortSide = size) }
+    }
+
+    fun toggleHud() {
+        _uiState.update { it.copy(showHud = !it.showHud) }
+    }
+
+    fun toggleMirrorFront() {
+        _uiState.update { it.copy(mirrorFrontCamera = !it.mirrorFrontCamera) }
+    }
+
+    fun toggleShutterHaptic() {
+        _uiState.update { it.copy(shutterHaptic = !it.shutterHaptic) }
+    }
+
+    fun setAntibandingMode(mode: Int) {
+        _uiState.update { it.copy(antibandingMode = mode) }
+    }
+
+    fun setFlashPulseMs(ms: Int) {
+        _uiState.update { it.copy(flashPulseMs = ms) }
+    }
+
+    fun setFlashBlinks(count: Int) {
+        _uiState.update { it.copy(flashBlinks = count) }
+    }
+
+    fun toggleCrosshair() {
+        _uiState.update { it.copy(showCrosshair = !it.showCrosshair) }
+    }
+
+    fun toggleHistogram() {
+        _uiState.update { it.copy(showHistogram = !it.showHistogram) }
+    }
+
+    fun setWatermarkStyle(style: WatermarkStyle) {
+        _uiState.update { it.copy(watermarkStyle = style) }
+    }
+
+    fun setStabilizerMode(mode: StabilizerMode) {
+        _uiState.update { it.copy(stabilizerMode = mode, isStabilizationEnabled = mode != StabilizerMode.OFF) }
     }
 
     fun toggleLogProfile() {
@@ -797,10 +1008,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 aspectRatio = snapshot.aspectRatio,
                 fullViewportAspect = fullViewportAspect,
                 photoFormat = snapshot.photoFormat,
-                isFrontMirrored = snapshot.isUsingFront,
+                isFrontMirrored = snapshot.isUsingFront && snapshot.mirrorFrontCamera,
                 nightToneBoost = nightToneBoost,
                 hdrToneBoost = hdrToneBoost,
-                ultraDetailClarity = snapshot.resolutionTier == CameraResolutionTier.MAX
+                ultraDetailClarity = snapshot.resolutionTier == CameraResolutionTier.MAX,
+                watermark = snapshot.watermarkStyle
             )
             if (hasLiveBurst) {
                 val savedUris = listOfNotNull(result.primaryUri, result.secondaryUri)
