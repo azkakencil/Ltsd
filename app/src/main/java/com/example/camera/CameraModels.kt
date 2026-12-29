@@ -305,6 +305,9 @@ data class CameraUiState(
     val focusPeaking: Boolean = false,
     val zoomY1: Float = 0f,
     val zoomY2: Float = 1f,
+    val zoomSpeedMs: Int = 600,
+    val styleTone: Float = 0f,
+    val styleWarm: Float = 0f,
     /** 0 = sesi standar. Nilai lain adalah ID sesi khusus vendor. */
     val eisSessionType: Int = 0,
     val liveStabilization: Boolean = false,
