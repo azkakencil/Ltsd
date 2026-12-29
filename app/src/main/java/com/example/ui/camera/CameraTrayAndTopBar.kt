@@ -1,5 +1,15 @@
 package com.example.ui.camera
 
+import androidx.compose.foundation.layout.statusBarsPadding
+import com.example.camera.PhotoWatermark
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.material.icons.rounded.GridOff
+import androidx.compose.material.icons.rounded.HdrOff
+import androidx.compose.material.icons.rounded.MotionPhotosOff
+import androidx.compose.material.icons.rounded.TimerOff
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Apps
 import com.example.camera.WatermarkStyle
 import androidx.compose.material.icons.rounded.BrandingWatermark
 import androidx.compose.material.icons.rounded.Add
@@ -411,7 +421,9 @@ private enum class TrayPage(val labelId: String, val labelEn: String) {
     QUALITY("Kualitas", "Quality"),
     ABOUT("Tentang", "About"),
     STABILIZER("Stabilisasi", "Stabilizer"),
-    WATERMARK("Watermark", "Watermark")
+    WATERMARK("Watermark", "Watermark"),
+    LIQUID("Liquid Glass", "Liquid Glass"),
+    STYLE("Gaya", "Style")
 }
 
 /** Panel kontrol: grid tombol bulat, tiap tombol membuka halaman pengaturannya sendiri. */
@@ -427,6 +439,9 @@ fun CameraControlsTraySheet(
     onToggleHud: () -> Unit,
     onTogglePeaking: () -> Unit,
     onCustomZoomChange: (Float, Float) -> Unit,
+    onZoomSpeedChange: (Int) -> Unit = {},
+    onTestZoom: () -> Unit = {},
+    onColorStyleChange: (Float, Float) -> Unit = { _, _ -> },
     onEisSessionChange: (Int) -> Unit,
     onToggleLiveStab: () -> Unit,
     onScreenFlashChange: (Int) -> Unit,
@@ -466,19 +481,21 @@ fun CameraControlsTraySheet(
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         Box(Modifier.fillMaxSize().clickable(onClick = onDismiss))
+        val fullPage = page.value == TrayPage.SETTINGS
         Surface(
-            shape = RoundedCornerShape(30.dp),
-            color = if (state.glassPanel && !reduceBlur) Color(0xB31A1D26) else IosSheetLite,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = if (state.glassPanel) 0.32f else 0.14f)),
-            modifier = Modifier
-                .navigationBarsPadding()
-                .padding(12.dp)
-                .fillMaxWidth()
-                .heightIn(max = 520.dp)
-                .testTag("camera_controls_tray")
+            shape = RoundedCornerShape(if (fullPage) 0.dp else 30.dp),
+            color = if (fullPage) Color.Black else if (state.glassPanel && !reduceBlur) Color(0x8C121318) else IosSheetLite,
+            border = if (state.glassPanel) BorderStroke(1.2.dp, liquidEdge) else BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+            modifier = (if (fullPage) {
+                Modifier.fillMaxSize()
+            } else {
+                Modifier.navigationBarsPadding().padding(12.dp).fillMaxWidth().heightIn(max = 540.dp)
+            }).testTag("camera_controls_tray")
         ) {
             Column(
                 modifier = Modifier
+                    .background(if (state.glassPanel && !reduceBlur) liquidSheen else androidx.compose.ui.graphics.SolidColor(Color.Transparent))
+                    .then(if (fullPage) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
                     .verticalScroll(rememberScrollState())
                     .padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -507,12 +524,16 @@ fun CameraControlsTraySheet(
                     }
                 }
 
+                val context = androidx.compose.ui.platform.LocalContext.current
                 when (current) {
                     TrayPage.HOME -> {
                         fun entry(target: TrayPage, icon: ImageVector, active: Boolean = false) =
                             TrayEntry(text(target.labelId, target.labelEn), icon, active) { page.value = target }
                         fun direct(control: CameraQuickControl) = visual(control).let {
                             TrayEntry(it.label, it.icon, it.isActive) { onControlClick(control) }
+                        }
+                        fun soon(label: String, icon: ImageVector) = TrayEntry(label, icon, false) {
+                            android.widget.Toast.makeText(context, "$label belum tersedia", android.widget.Toast.LENGTH_SHORT).show()
                         }
                         val entries = buildList {
                             val flash = visual(CameraQuickControl.FLASH)
@@ -529,11 +550,19 @@ fun CameraControlsTraySheet(
                             if (isVideo) add(entry(TrayPage.QUALITY, Icons.Rounded.HighQuality))
                             add(entry(TrayPage.EXPOSURE, Icons.Rounded.Exposure, state.exposureSteps != 0))
                             add(entry(TrayPage.GUIDE, Icons.Rounded.GridOn, state.showGrid || state.showLevel))
-                            if (!isVideo) add(direct(CameraQuickControl.COLOR_FILTER))
+                            if (!isVideo) {
+                                add(TrayEntry("Gaya", Icons.Rounded.Apps, state.styleTone != 0f || state.styleWarm != 0f) { page.value = TrayPage.STYLE })
+                                val filter = visual(CameraQuickControl.COLOR_FILTER)
+                                add(TrayEntry("Filter / LCH", filter.icon, filter.isActive) { onControlClick(CameraQuickControl.COLOR_FILTER) })
+                                add(TrayEntry("Liquid Glass", filter.icon, state.glassPanel) { page.value = TrayPage.LIQUID })
+                            }
                             add(entry(TrayPage.TOOLS, Icons.Rounded.AutoFixHigh))
-                            if (!isVideo) add(direct(CameraQuickControl.RESOLUTION))
                             if (!isVideo) add(entry(TrayPage.WATERMARK, Icons.Rounded.BrandingWatermark, state.watermarkStyle != WatermarkStyle.OFF))
                             add(entry(TrayPage.SETTINGS, Icons.Rounded.Settings))
+                            if (!isVideo) {
+                                val resolution = visual(CameraQuickControl.RESOLUTION)
+                                add(TrayEntry("Full Res", resolution.icon, resolution.isActive) { onControlClick(CameraQuickControl.RESOLUTION) })
+                            }
                             add(entry(TrayPage.ABOUT, Icons.Rounded.Info))
                         }
                         TrayGrid(entries)
@@ -545,25 +574,18 @@ fun CameraControlsTraySheet(
                         } else {
                             CameraFlashMode.entries.toList()
                         }
-                        TrayOptions(
-                            title = "Flash",
-                            options = modes.map {
-                                it to when (it) {
-                                    CameraFlashMode.OFF -> text("Mati", "Off")
-                                    CameraFlashMode.AUTO -> "Auto"
-                                    CameraFlashMode.ON -> text("Nyala", "On")
-                                    CameraFlashMode.TORCH -> text("Senter", "Torch")
-                                }
-                            },
-                            selected = state.flashMode,
-                            onSelect = onFlashModeChange
-                        )
-                        TrayOptions(
-                            title = "Timer",
-                            options = listOf(0 to text("Mati", "Off"), 3 to "3s", 5 to "5s", 10 to "10s"),
-                            selected = state.timerSeconds,
-                            onSelect = onTimerChange
-                        )
+                        TrayGlyphs(modes, state.flashMode, onFlashModeChange, { it.name }) {
+                            when (it) {
+                                CameraFlashMode.OFF -> Icons.Rounded.FlashOff
+                                CameraFlashMode.AUTO -> Icons.Rounded.FlashAuto
+                                CameraFlashMode.ON -> Icons.Rounded.FlashOn
+                                CameraFlashMode.TORCH -> Icons.Rounded.FlashlightOn
+                            }
+                        }
+                        Text("TIMER", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        TrayGlyphs(listOf(0, 3, 5, 10), state.timerSeconds, onTimerChange, { "${it}s" }) {
+                            if (it == 0) Icons.Rounded.TimerOff else null
+                        }
                         if (!isVideo) {
                             TrayOptions(
                                 title = text("Flash layar (kamera depan)", "Screen flash (front)"),
@@ -573,11 +595,16 @@ fun CameraControlsTraySheet(
                             )
                         }
                         if (!isVideo) {
-                            TrayOptions(
-                                title = text("Durasi senter (mode Nyala)", "Torch time (On mode)"),
-                                options = listOf(0 to text("Biasa", "Normal"), 200 to "0.2s", 500 to "0.5s", 1000 to "1s"),
-                                selected = state.flashPulseMs,
-                                onSelect = onFlashPulseChange
+                            Text(
+                                text("Durasi Flash", "Flash duration") + " · " +
+                                    if (state.flashPulseMs == 0) text("Biasa", "Normal") else "${state.flashPulseMs} ms",
+                                color = Color.White, fontSize = 12.sp
+                            )
+                            Slider(
+                                value = state.flashPulseMs.toFloat(),
+                                onValueChange = { onFlashPulseChange((it / 100f).roundToInt() * 100) },
+                                valueRange = 0f..2000f,
+                                colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = LiveGold)
                             )
                             if (state.flashPulseMs > 0) {
                                 TrayOptions(
@@ -592,14 +619,21 @@ fun CameraControlsTraySheet(
                     TrayPage.LIVE -> {
                         TrayValue(visual(CameraQuickControl.LIVE_PHOTO).value)
                         TrayToggle(text("Stabilisasi Live (gyro)", "Live stabilization (gyro)"), state.liveStabilization, isIndonesian, onToggleLiveStab)
-                        TrayToggle("Live Photo", state.isLivePhotoEnabled, isIndonesian) {
-                            onControlClick(CameraQuickControl.LIVE_PHOTO)
-                        }
-                        TrayOptions(
-                            title = text("Durasi klip", "Clip length"),
-                            options = listOf(2 to "2s", 3 to "3s", 4 to "4s"),
-                            selected = state.livePhotoDurationSec,
-                            onSelect = onLivePhotoDurationChange
+                        TrayGlyphs(
+                            listOf(true, false), state.isLivePhotoEnabled,
+                            { if (it != state.isLivePhotoEnabled) onControlClick(CameraQuickControl.LIVE_PHOTO) },
+                            { if (it) "Live" else "Off" }
+                        ) { if (it) Icons.Rounded.MotionPhotosOn else Icons.Rounded.MotionPhotosOff }
+                        Text(
+                            text("Durasi Klip", "Clip length") + ": ${state.livePhotoDurationSec}.0 d",
+                            color = Color.White, fontSize = 12.sp
+                        )
+                        Slider(
+                            value = state.livePhotoDurationSec.toFloat(),
+                            onValueChange = { onLivePhotoDurationChange(it.roundToInt()) },
+                            valueRange = 2f..4f,
+                            steps = 1,
+                            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = LiveGold)
                         )
                         TrayOptions(
                             title = text("Kualitas", "Quality"),
@@ -613,21 +647,21 @@ fun CameraControlsTraySheet(
                     }
                     TrayPage.RATIO -> {
                         TrayValue(state.aspectRatio.label)
-                        TrayOptions(
-                            title = text("Rasio", "Ratio"),
-                            options = CameraAspectRatio.entries.map { it to it.label },
-                            selected = state.aspectRatio,
-                            onSelect = onAspectRatioChange
-                        )
+                        TrayGlyphs(CameraAspectRatio.entries.toList(), state.aspectRatio, onAspectRatioChange, { it.label }) { null }
                     }
                     TrayPage.HDR -> {
                         TrayValue(text(state.extensionMode.labelId, state.extensionMode.labelEn))
-                        TrayOptions(
-                            title = text("Mode foto", "Photo mode"),
-                            options = CameraExtensionMode.entries.map { it to text(it.labelId, it.labelEn) },
-                            selected = state.extensionMode,
-                            onSelect = onExtensionModeChange
-                        )
+                        TrayGlyphs(
+                            CameraExtensionMode.entries.toList(), state.extensionMode, onExtensionModeChange,
+                            { text(it.labelId, it.labelEn) }
+                        ) {
+                            when (it) {
+                                CameraExtensionMode.OFF -> Icons.Rounded.HdrOff
+                                CameraExtensionMode.HDR -> Icons.Rounded.HdrOn
+                                CameraExtensionMode.NIGHT -> Icons.Rounded.NightsStay
+                                else -> null
+                            }
+                        }
                     }
                     TrayPage.EXPOSURE -> {
                         TrayValue(visual(CameraQuickControl.EXPOSURE).value)
@@ -639,11 +673,9 @@ fun CameraControlsTraySheet(
                                 valueRange = range.lower.toFloat()..range.upper.toFloat(),
                                 colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = LiveGold)
                             )
-                            TrayOptions(
-                                title = "",
-                                options = listOf(0 to "Reset"),
-                                selected = state.exposureSteps,
-                                onSelect = onExposureStepsChange
+                            Text(
+                                "RESET", color = LiveGold, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable { onExposureStepsChange(0) }.padding(10.dp)
                             )
                         } else {
                             Text(text("Tidak didukung lensa ini", "Unsupported on this lens"), color = Color.White, fontSize = 12.sp)
@@ -651,20 +683,65 @@ fun CameraControlsTraySheet(
                     }
                     TrayPage.WATERMARK -> {
                         TrayValue(text(state.watermarkStyle.labelId, state.watermarkStyle.labelEn))
-                        TrayOptions(
-                            title = text("Gaya", "Style"),
-                            options = WatermarkStyle.entries.map { it to text(it.labelId, it.labelEn) },
-                            selected = state.watermarkStyle,
-                            onSelect = onWatermarkChange
+                        WatermarkCards(state.watermarkStyle, isIndonesian, onWatermarkChange)
+                    }
+                    TrayPage.GUIDE -> {
+                        TrayValue(if (state.showGrid) "Grid" else text("Mati", "Off"))
+                        TrayGlyphs(
+                            listOf(false, true), state.showGrid,
+                            { if (it != state.showGrid) onControlClick(CameraQuickControl.GRID) },
+                            { if (it) "Grid" else "Off" }
+                        ) { if (it) Icons.Rounded.GridOn else Icons.Rounded.GridOff }
+                        TrayGrid(
+                            listOf(CameraQuickControl.LEVEL, CameraQuickControl.FOCUS_LOCK).map { control ->
+                                val item = visual(control)
+                                TrayEntry(item.label, item.icon, item.isActive) { onControlClick(control) }
+                            } + TrayEntry("Crosshair", Icons.Rounded.Add, state.showCrosshair, onToggleCrosshair) +
+                                TrayEntry("Fokus Peaking", Icons.Rounded.AutoFixHigh, state.focusPeaking, onTogglePeaking)
                         )
                     }
-                    TrayPage.GUIDE -> TrayGrid(
-                        listOf(CameraQuickControl.GRID, CameraQuickControl.LEVEL, CameraQuickControl.FOCUS_LOCK).map { control ->
-                            val item = visual(control)
-                            TrayEntry(item.label, item.icon, item.isActive) { onControlClick(control) }
-                        } + TrayEntry("Crosshair", Icons.Rounded.Add, state.showCrosshair, onToggleCrosshair) +
-                            TrayEntry("Peaking", Icons.Rounded.AutoFixHigh, state.focusPeaking, onTogglePeaking)
-                    )
+                    TrayPage.STYLE -> {
+                        TrayValue("TONA ${(state.styleTone * 100).roundToInt()}   WARNA ${(state.styleWarm * 100).roundToInt()}")
+                        StylePad(state.styleTone, state.styleWarm, onColorStyleChange)
+                        Text(
+                            "↺ Reset", color = LiveGold, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clip(CircleShape).clickable { onColorStyleChange(0f, 0f) }.padding(12.dp)
+                        )
+                    }
+                    TrayPage.LIQUID -> {
+                        Box(
+                            contentAlignment = Alignment.BottomCenter,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(130.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(
+                                    androidx.compose.ui.graphics.Brush.linearGradient(
+                                        listOf(Color(0xFF5B9BDC), Color(0xFFE6E3D2), Color(0xFF2F6AA8))
+                                    )
+                                )
+                                .padding(14.dp)
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(28.dp),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (state.glassPanel) Color(0x66555A66) else Color(0xFF2A2C33))
+                                    .border(1.dp, liquidEdge, CircleShape)
+                                    .padding(horizontal = 22.dp, vertical = 10.dp)
+                            ) {
+                                listOf("VIDEO", "PHOTO", "PRO").forEach {
+                                    Text(it, color = if (it == "PHOTO") LiveGold else Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        TrayOptions(
+                            title = "",
+                            options = listOf(true to "Liquid Glass", false to text("Mati", "Off")),
+                            selected = state.glassPanel,
+                            onSelect = { if (it != state.glassPanel) onToggleGlass() }
+                        )
+                    }
                     TrayPage.TOOLS -> {
                         TrayOptions(
                             title = text("Kurva zoom", "Zoom curve"),
@@ -673,11 +750,34 @@ fun CameraControlsTraySheet(
                             onSelect = onZoomCurveChange
                         )
                         if (state.zoomCurve == ZoomCurve.CUSTOM) {
-                            Text(text("Awal kurva", "Curve start"), color = Color.White, fontSize = 12.sp)
-                            Slider(value = state.zoomY1, onValueChange = { onCustomZoomChange(it, state.zoomY2) }, valueRange = -0.3f..1.3f)
-                            Text(text("Akhir kurva", "Curve end"), color = Color.White, fontSize = 12.sp)
-                            Slider(value = state.zoomY2, onValueChange = { onCustomZoomChange(state.zoomY1, it) }, valueRange = -0.3f..1.3f)
+                            ZoomCurveEditor(state.zoomY1, state.zoomY2, onCustomZoomChange)
                         }
+                        // Preset kurva + tombol uji
+                        TrayOptions(
+                            title = "",
+                            options = listOf(
+                                (0.333f to 0.667f) to "Linear",
+                                (0f to 0.35f) to text("Awal Lambat", "Slow start"),
+                                (0.65f to 1f) to text("Akhir Lambat", "Slow end"),
+                                (0f to 1f) to text("Halus Ganda", "Ease both")
+                            ),
+                            selected = state.zoomY1 to state.zoomY2,
+                            onSelect = {
+                                onZoomCurveChange(ZoomCurve.CUSTOM)
+                                onCustomZoomChange(it.first, it.second)
+                            }
+                        )
+                        Text(
+                            "▶▶ " + text("Tes", "Test"), color = LiveGold, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clip(CircleShape).clickable(onClick = onTestZoom).padding(12.dp)
+                        )
+                        Text("Speed · ${state.zoomSpeedMs} ms / 2×", color = Color.White, fontSize = 12.sp)
+                        Slider(
+                            value = state.zoomSpeedMs.toFloat(),
+                            onValueChange = { onZoomSpeedChange(it.roundToInt()) },
+                            valueRange = 200f..1500f,
+                            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = LiveGold)
+                        )
                         TrayToggle("Histogram", state.showHistogram, isIndonesian, onToggleHistogram)
                         TrayToggle("HUD", state.showHud, isIndonesian, onToggleHud)
                     }
@@ -795,8 +895,6 @@ private class TrayEntry(
 private fun TrayGrid(entries: List<TrayEntry>) {
     entries.chunked(3).forEach { rowEntries ->
         Row(modifier = Modifier.fillMaxWidth()) {
-            // Satu tombol sisa diletakkan di tengah.
-            if (rowEntries.size == 1) Spacer(Modifier.weight(1f))
             rowEntries.forEach { entry ->
                 Column(
                     modifier = Modifier.weight(1f),
@@ -806,25 +904,25 @@ private fun TrayGrid(entries: List<TrayEntry>) {
                     Surface(
                         onClick = entry.onClick,
                         shape = CircleShape,
-                        color = IosCardSurface,
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                        modifier = Modifier.size(58.dp).testTag("tray_${entry.label}")
+                        color = Color(0x66101116),
+                        border = BorderStroke(1.dp, liquidEdge),
+                        modifier = Modifier.size(52.dp).testTag("tray_${entry.label}")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(entry.icon, entry.label, tint = if (entry.active) LiveGold else Color.White, modifier = Modifier.size(25.dp))
                         }
                     }
-                    Text(entry.label.uppercase(), color = if (entry.active) LiveGold else Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(entry.label.uppercase(), color = if (entry.active) LiveGold else Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            repeat(if (rowEntries.size == 1) 1 else 3 - rowEntries.size) { Spacer(Modifier.weight(1f)) }
+            repeat(3 - rowEntries.size) { Spacer(Modifier.weight(1f)) }
         }
     }
 }
 
 @Composable
 private fun TrayValue(value: String) {
-    Text(value, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+    Text(value, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
 }
 
 @Composable
@@ -837,20 +935,22 @@ private fun <T> TrayOptions(
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (title.isNotEmpty()) Text(title.uppercase(), color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
         Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            modifier = if (options.size <= 3) Modifier.fillMaxWidth() else Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             options.forEach { (value, label) ->
                 Surface(
                     onClick = { onSelect(value) },
                     shape = CircleShape,
-                    color = IosCardSurface,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                    color = if (value == selected) Color(0x332A3A66) else Color(0x66101116),
+                    modifier = if (options.size <= 3) Modifier.weight(1f) else Modifier,
+                    border = BorderStroke(1.dp, liquidEdge)
                 ) {
                     Text(
                         label,
                         color = if (value == selected) LiveGold else Color.White,
                         fontSize = 13.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp)
                     )
                 }
@@ -868,13 +968,183 @@ private fun TrayToggle(title: String, checked: Boolean, isIndonesian: Boolean, o
             .background(IosCardSurface)
             .clickable(onClick = onToggle)
             .padding(horizontal = 14.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Text(title, color = Color.White, fontSize = 13.sp)
-        Text(
-            if (checked) { if (isIndonesian) "Aktif" else "On" } else { if (isIndonesian) "Mati" else "Off" },
-            color = if (checked) LiveGold else Color.White,
-            fontSize = 13.sp
+        androidx.compose.material3.Switch(
+            checked = checked,
+            onCheckedChange = null,
+            colors = androidx.compose.material3.SwitchDefaults.colors(checkedTrackColor = Color(0xFF34C759), checkedThumbColor = Color.White)
+        )
+    }
+}
+
+/** Tepi dan kilau bergaya liquid glass (tanpa blur latar, karena preview kamera memakai GL surface). */
+private val liquidEdge = androidx.compose.ui.graphics.Brush.linearGradient(
+    listOf(Color(0x80FFFFFF), Color(0x14FFFFFF), Color(0x0AFFFFFF), Color(0x40FFFFFF))
+)
+private val liquidSheen = androidx.compose.ui.graphics.Brush.verticalGradient(
+    listOf(Color(0x24FFFFFF), Color(0x08FFFFFF), Color(0x00FFFFFF))
+)
+
+/** Deretan ikon pilihan; yang aktif berwarna kuning. Tanpa ikon, label ditampilkan dalam bingkai. */
+@Composable
+private fun <T> TrayGlyphs(
+    options: List<T>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    label: (T) -> String,
+    icon: (T) -> ImageVector?
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        options.forEach { value ->
+            val tint = if (value == selected) LiveGold else Color.White
+            val glyph = icon(value)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(48.dp).clip(CircleShape).clickable { onSelect(value) }
+            ) {
+                if (glyph != null) {
+                    Icon(glyph, label(value), tint = tint, modifier = Modifier.size(28.dp))
+                } else {
+                    Text(
+                        label(value), color = tint, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                        modifier = Modifier
+                            .border(1.8.dp, tint, RoundedCornerShape(7.dp))
+                            .padding(horizontal = 5.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Kurva zoom kustom: geser setengah kiri untuk titik awal, setengah kanan untuk titik akhir. */
+@Composable
+private fun ZoomCurveEditor(y1: Float, y2: Float, onChange: (Float, Float) -> Unit) {
+    val start by androidx.compose.runtime.rememberUpdatedState(y1)
+    val end by androidx.compose.runtime.rememberUpdatedState(y2)
+    var editingStart by remember { androidx.compose.runtime.mutableStateOf(true) }
+    androidx.compose.foundation.Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(150.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0x22FFFFFF))
+            .pointerInput(Unit) {
+                detectDragGestures(onDragStart = { editingStart = it.x < size.width / 2 }) { change, _ ->
+                    change.consume()
+                    val pad = 14.dp.toPx()
+                    val unit = (size.height - 2 * pad) / 1.6f
+                    val value = ((size.height - pad - change.position.y) / unit - 0.3f).coerceIn(-0.3f, 1.3f)
+                    if (editingStart) onChange(value, end) else onChange(start, value)
+                }
+            }
+    ) {
+        val pad = 14.dp.toPx()
+        val unit = (size.height - 2 * pad) / 1.6f
+        fun y(v: Float) = size.height - pad - (v + 0.3f) * unit
+        val right = size.width - pad
+        val curve = androidx.compose.ui.graphics.Path().apply {
+            moveTo(pad, y(0f))
+            cubicTo(pad, y(y1), right, y(y2), right, y(1f))
+        }
+        drawLine(
+            Color.White.copy(alpha = 0.4f),
+            androidx.compose.ui.geometry.Offset(pad, y(0f)),
+            androidx.compose.ui.geometry.Offset(right, y(1f)),
+            strokeWidth = 1.dp.toPx()
+        )
+        drawPath(curve, LiveGold, style = androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx()))
+        drawCircle(Color.White, 9.dp.toPx(), androidx.compose.ui.geometry.Offset(pad, y(y1)))
+        drawCircle(Color.White, 9.dp.toPx(), androidx.compose.ui.geometry.Offset(right, y(y2)))
+    }
+}
+
+/** Kartu watermark dengan contoh asli hasil [PhotoWatermark.render]. */
+@Composable
+private fun WatermarkCards(
+    selected: WatermarkStyle,
+    isIndonesian: Boolean,
+    onSelect: (WatermarkStyle) -> Unit
+) {
+    val sample = remember {
+        android.graphics.Bitmap.createBitmap(240, 300, android.graphics.Bitmap.Config.ARGB_8888).also { bitmap ->
+            val paint = android.graphics.Paint()
+            paint.shader = android.graphics.LinearGradient(
+                0f, 0f, 0f, 300f, 0xFF41566E.toInt(), 0xFF9A6E4C.toInt(), android.graphics.Shader.TileMode.CLAMP
+            )
+            android.graphics.Canvas(bitmap).drawRect(0f, 0f, 240f, 300f, paint)
+        }
+    }
+    WatermarkStyle.entries.chunked(3).forEach { row ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            row.forEach { style ->
+                val preview = remember(style) { (PhotoWatermark.render(sample, style) ?: sample).asImageBitmap() }
+                Column(
+                    modifier = Modifier.weight(1f).clickable { onSelect(style) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    androidx.compose.foundation.Image(
+                        bitmap = preview,
+                        contentDescription = null,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(100.dp)
+                            .border(
+                                2.dp,
+                                if (style == selected) LiveGold else Color.Transparent,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .padding(3.dp)
+                    )
+                    Text(
+                        if (isIndonesian) style.labelId else style.labelEn,
+                        color = if (style == selected) LiveGold else Color.White,
+                        fontSize = 10.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+}
+
+/** Pad titik-titik: kiri/kanan = sejuk/hangat, atas/bawah = terang/gelap. */
+@Composable
+private fun StylePad(tone: Float, warm: Float, onChange: (Float, Float) -> Unit) {
+    fun send(x: Float, y: Float, width: Int, height: Int) =
+        onChange((1f - 2f * y / height).coerceIn(-1f, 1f), (2f * x / width - 1f).coerceIn(-1f, 1f))
+    androidx.compose.foundation.Canvas(
+        Modifier
+            .size(150.dp)
+            .clip(RoundedCornerShape(28.dp))
+            .background(
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(Color(0xFF8D929C), Color(0xFF8A8580), Color(0xFF111418))
+                )
+            )
+            .border(1.dp, liquidEdge, RoundedCornerShape(28.dp))
+            .pointerInput(Unit) {
+                detectDragGestures { change, _ ->
+                    change.consume()
+                    send(change.position.x, change.position.y, size.width, size.height)
+                }
+            }
+    ) {
+        for (column in 1..8) for (row in 1..8) {
+            drawCircle(
+                Color.White.copy(alpha = 0.55f), 1.5.dp.toPx(),
+                androidx.compose.ui.geometry.Offset(size.width * column / 9f, size.height * row / 9f)
+            )
+        }
+        drawCircle(
+            Color.White, 10.dp.toPx(),
+            androidx.compose.ui.geometry.Offset(size.width * (warm + 1f) / 2f, size.height * (1f - tone) / 2f)
         )
     }
 }
