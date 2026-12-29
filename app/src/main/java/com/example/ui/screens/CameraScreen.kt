@@ -871,7 +871,8 @@ fun CameraScreen(
             val targetDisplay = preset.displayZoom.coerceAtLeast(0.1f)
             // Interpolasi logaritmik: laju pembesaran terasa sama di 1x maupun 5x.
             val logRatio = ln(targetDisplay / startDisplay)
-            val durationMs = (260 + abs(logRatio) * 320).toInt().coerceAtMost(900)
+            // zoomSpeedMs = lama untuk perbesaran 2×
+            val durationMs = (curState.zoomSpeedMs * abs(logRatio) / ln(2f)).toInt().coerceIn(150, 2500)
             val curve = curState.zoomCurve
             zoomAnimJob = scope.launch {
                 Animatable(0f).animateTo(
@@ -1442,6 +1443,14 @@ fun CameraScreen(
                 onToggleHud = cameraVm::toggleHud,
                 onTogglePeaking = cameraVm::toggleFocusPeaking,
                 onCustomZoomChange = cameraVm::setCustomZoomCurve,
+                onZoomSpeedChange = cameraVm::setZoomSpeed,
+                onColorStyleChange = cameraVm::setColorStyle,
+                onTestZoom = {
+                    // Bolak-balik antara 1× dan 2× untuk mencoba kurva.
+                    val now = cameraVm.uiState.value
+                    val goal = if (now.currentZoomRatio < 1.5f) 2f else 1f
+                    now.zoomPresets.minByOrNull { abs(it.displayZoom - goal) }?.let(selectZoomPresetSmoothly)
+                },
                 onEisSessionChange = cameraVm::setEisSessionType,
                 onToggleLiveStab = cameraVm::toggleLiveStabilization,
                 onScreenFlashChange = cameraVm::setScreenFlash,
