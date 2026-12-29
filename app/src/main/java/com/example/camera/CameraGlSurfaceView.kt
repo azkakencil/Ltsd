@@ -596,6 +596,7 @@ class CameraGlRenderer(
         GLES20.glUniform1f(GLES20.glGetUniformLocation(programOes, "uHdrBoost"), hdrBoost)
         val peak = if (focusPeaking && displayPass) 0.0018f else 0f
         GLES20.glUniform2f(GLES20.glGetUniformLocation(programOes, "uPeak"), peak, peak)
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(programOes, "uStyle"), ColorStyle.tone, ColorStyle.warm)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(programOes, "uLutSize"), lutSize.toFloat())
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -768,8 +769,12 @@ class CameraGlRenderer(
             }
 
             uniform vec2 uPeak;
+            uniform vec2 uStyle;
 
             vec3 applyPeak(vec3 c) {
+                c.r += uStyle.y * 0.10;
+                c.b -= uStyle.y * 0.10;
+                c = pow(clamp(c, 0.0, 1.0), vec3(1.0 - uStyle.x * 0.35));
                 if (uPeak.x <= 0.0) return c;
                 vec3 w = vec3(0.299, 0.587, 0.114);
                 float a = dot(texture(uSource, vUv).rgb, w);
@@ -857,8 +862,12 @@ class CameraGlRenderer(
             }
 
             uniform vec2 uPeak;
+            uniform vec2 uStyle;
 
             vec3 applyPeak(vec3 c) {
+                c.r += uStyle.y * 0.10;
+                c.b -= uStyle.y * 0.10;
+                c = pow(clamp(c, 0.0, 1.0), vec3(1.0 - uStyle.x * 0.35));
                 if (uPeak.x <= 0.0) return c;
                 vec3 w = vec3(0.299, 0.587, 0.114);
                 float a = dot(texture2D(uSource, vUv).rgb, w);
