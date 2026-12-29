@@ -60,6 +60,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }.getOrDefault(LivePhotoQuality.HIGH),
             livePhotoSaveAsLive = prefs.getBoolean(KEY_LIVE_SAVE_AS_LIVE, true),
             livePhotoBatterySaver = prefs.getBoolean(KEY_LIVE_BATTERY_SAVER, false),
+            zoomSpeedMs = prefs.getInt("zoom_speed_ms", 600),
+            styleTone = prefs.getFloat("style_tone", 0f).also { com.example.camera.ColorStyle.tone = it },
+            styleWarm = prefs.getFloat("style_warm", 0f).also { com.example.camera.ColorStyle.warm = it },
             zoomCurve = com.example.camera.ZoomCurve.values()
                 .firstOrNull { it.name == prefs.getString("zoom_curve", null) }
                 ?: com.example.camera.ZoomCurve.SMOOTH
@@ -563,6 +566,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val next = if (it.isStabilizationEnabled) StabilizerMode.OFF else StabilizerMode.SUPER
             it.copy(stabilizerMode = next, isStabilizationEnabled = next != StabilizerMode.OFF)
         }
+    }
+
+    fun setColorStyle(tone: Float, warm: Float) {
+        com.example.camera.ColorStyle.tone = tone
+        com.example.camera.ColorStyle.warm = warm
+        prefs.edit().putFloat("style_tone", tone).putFloat("style_warm", warm).apply()
+        _uiState.update { it.copy(styleTone = tone, styleWarm = warm) }
+    }
+
+    fun setZoomSpeed(ms: Int) {
+        prefs.edit().putInt("zoom_speed_ms", ms).apply()
+        _uiState.update { it.copy(zoomSpeedMs = ms) }
     }
 
     fun setCustomZoomCurve(y1: Float, y2: Float) {
