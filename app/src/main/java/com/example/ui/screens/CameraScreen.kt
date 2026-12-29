@@ -1,5 +1,15 @@
 package com.example.ui.screens
 
+import com.example.camera.CameraFlashMode
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.CompletableDeferred
+import com.example.ui.components.HistogramScopeCard
+import com.example.ui.components.HistogramData
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.Canvas
+import com.example.camera.StabilizerMode
+import android.hardware.SensorManager
+import androidx.compose.ui.platform.LocalDensity
 import kotlin.math.ln
 import kotlin.math.exp
 import androidx.compose.animation.core.LinearEasing
@@ -181,6 +191,7 @@ fun CameraScreen(
     var pendingRecordAfterMicPrompt by remember { mutableStateOf(false) }
 
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
+    var openStabilizerPage by remember { mutableStateOf(false) }
     var previewContainerSize by remember { mutableStateOf(IntSize.Zero) }
     var activeCubeLut by remember { mutableStateOf<CubeLut?>(null) }
     var activeSurfaceTexture by remember { mutableStateOf<SurfaceTexture?>(null) }
@@ -287,8 +298,10 @@ fun CameraScreen(
 
     val startVideoRecording: (Boolean) -> Unit = { withAudio ->
         val size = controller.getCurrentVideoSize()
-        val recW = minOf(size.width, size.height).coerceAtLeast(480)
-        val recH = maxOf(size.width, size.height).coerceAtLeast(640)
+        val sourceShort = minOf(size.width, size.height).coerceAtLeast(480)
+        val sourceLong = maxOf(size.width, size.height).coerceAtLeast(640)
+        val recW = state.videoShortSide
+        val recH = (sourceLong * recW / sourceShort) / 2 * 2
         val tmpFile = File(context.cacheDir, "lutcam_${System.currentTimeMillis()}.mp4")
         val started = renderer.startRecording(
             file = tmpFile,
@@ -396,20 +409,27 @@ fun CameraScreen(
     // Universal Video Stabilizer (hardware OIS/EIS + software Gyro/Accel EIS for all devices)
     val videoStabActive = hasCameraPermission &&
         !state.showGalleryOverlay &&
-        state.captureMode == CameraCaptureMode.VIDEO &&
-        state.isStabilizationEnabled
+        (
+            (state.captureMode == CameraCaptureMode.VIDEO && state.isStabilizationEnabled) ||
+                (state.captureMode == CameraCaptureMode.PHOTO && state.isLivePhotoEnabled && state.liveStabilization)
+            )
+    val stabilizerMode by rememberUpdatedState(state.stabilizerMode)
+    // EIS murni memakai stabilisasi bawaan HP; gyro dipakai bila lensa tidak mendukungnya.
+    val useGyro = state.captureMode != CameraCaptureMode.VIDEO ||
+        state.stabilizerMode != StabilizerMode.STANDARD ||
+        state.selectedLens?.supportsVideoStabilization != true
     val stabilizerSensor = remember(context) {
         CameraStabilizerSensor(context) { sx, sy, roll ->
             renderer.updateStabilization(
                 active = true,
                 shiftX = sx,
                 shiftY = sy,
-                rollRad = roll
+                rollRad = if (stabilizerMode.isHorizonLock) 0f else roll
             )
         }
     }
-    DisposableEffect(videoStabActive) {
-        if (videoStabActive) {
+    DisposableEffect(videoStabActive, useGyro) {
+        if (videoStabActive && useGyro) {
             renderer.updateStabilization(active = true)
             stabilizerSensor.start()
         } else {
@@ -418,6 +438,24 @@ fun CameraScreen(
         }
         onDispose {
             stabilizerSensor.stop()
+        }
+    }
+
+    val horizonMaxDeg = when {
+        !videoStabActive || state.captureMode != CameraCaptureMode.VIDEO -> 0f
+        state.stabilizerMode == StabilizerMode.HORIZON_45 -> 45f
+        state.stabilizerMode == StabilizerMode.HORIZON_360 -> 180f
+        else -> 0f
+    }
+    DisposableEffect(horizonMaxDeg) {
+        val horizonSensor = CameraLevelSensor(context, SensorManager.SENSOR_DELAY_GAME) { deg ->
+            renderer.updateHorizonLock(deg, horizonMaxDeg)
+        }
+        renderer.updateHorizonLock(0f, horizonMaxDeg)
+        if (horizonMaxDeg > 0f) horizonSensor.start()
+        onDispose {
+            horizonSensor.stop()
+            renderer.updateHorizonLock(0f, 0f)
         }
     }
 
@@ -431,7 +469,16 @@ fun CameraScreen(
     }
     LaunchedEffect(state.lutIntensity) { renderer.updateIntensity(state.lutIntensity) }
     LaunchedEffect(state.skinToneProtection) { renderer.updateSkinToneProtection(state.skinToneProtection) }
-    LaunchedEffect(state.isUsingFront) { renderer.updateMirrorHorizontal(state.isUsingFront) }
+    LaunchedEffect(state.isUsingFront, state.mirrorFrontCamera) {
+        renderer.updateMirrorHorizontal(state.isUsingFront && state.mirrorFrontCamera)
+    }
+    LaunchedEffect(state.eisSessionType, state.captureMode) {
+        controller.setVendorSessionType(
+            if (state.captureMode == CameraCaptureMode.VIDEO) state.eisSessionType else 0
+        )
+    }
+    LaunchedEffect(state.focusPeaking) { renderer.updateFocusPeaking(state.focusPeaking) }
+    LaunchedEffect(state.antibandingMode) { controller.setAntibandingMode(state.antibandingMode) }
     LaunchedEffect(state.captureMode, state.isLogProfileEnabled) {
         renderer.updateLogProfile(
             state.captureMode == CameraCaptureMode.VIDEO && state.isLogProfileEnabled
@@ -440,9 +487,11 @@ fun CameraScreen(
     LaunchedEffect(nightToneBoost, hdrToneBoost) {
         renderer.updateToneEnhancement(nightAmount = nightToneBoost, hdrAmount = hdrToneBoost)
     }
-    LaunchedEffect(state.isStabilizationEnabled, state.captureMode) {
+    LaunchedEffect(state.stabilizerMode, state.captureMode) {
         controller.setStabilizationEnabled(
-            state.captureMode == CameraCaptureMode.VIDEO && state.isStabilizationEnabled
+            state.captureMode == CameraCaptureMode.VIDEO && state.isStabilizationEnabled,
+            hardwareEis = state.stabilizerMode == StabilizerMode.STANDARD ||
+                state.stabilizerMode == StabilizerMode.SUPER
         )
     }
     LaunchedEffect(nightToneBoost, hdrToneBoost, state.captureMode) {
@@ -573,6 +622,34 @@ fun CameraScreen(
         }
     }
 
+    val flashScope = rememberCoroutineScope()
+    var flashBusy by remember { mutableStateOf(false) }
+    var screenFlashOn by remember { mutableStateOf(false) }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)!!.use { it.write(cameraVm.exportConfig().toByteArray()) }
+            }.isSuccess
+            cameraVm.postStatus(
+                if (ok) (if (isIndonesian) "Config diekspor" else "Config exported")
+                else (if (isIndonesian) "Gagal mengekspor" else "Export failed")
+            )
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val content = runCatching {
+                context.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+            }.getOrNull()
+            val ok = content != null && cameraVm.importConfig(content)
+            cameraVm.postStatus(
+                if (ok) (if (isIndonesian) "Config diimpor" else "Config imported")
+                else (if (isIndonesian) "File config tidak valid" else "Invalid config file")
+            )
+        }
+    }
     val performShutterAction: () -> Unit = {
         if (state.captureMode == CameraCaptureMode.VIDEO) {
             if (state.isRecording) {
@@ -588,9 +665,9 @@ fun CameraScreen(
                     startVideoRecording(true)
                 }
             }
-        } else if (!state.isCapturing && cameraVm.uiState.value.liveProcessingMs == 0L) {
+        } else if (!flashBusy && !state.isCapturing && cameraVm.uiState.value.liveProcessingMs == 0L) {
             cameraVm.startCountdown {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                if (state.shutterHaptic) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 val activeEngine = liveBufferEngine
                 val canCaptureLive = state.isLivePhotoEnabled &&
                     state.livePhotoSaveAsLive &&
@@ -635,7 +712,46 @@ fun CameraScreen(
                 if (useCameraXExtension) {
                     extensionSession.capturePhoto(onCapturedBytes)
                 } else {
-                    controller.capturePhoto(onCapturedBytes)
+                    val usePulse = state.flashPulseMs > 0 &&
+                        state.flashMode == CameraFlashMode.ON &&
+                        state.selectedLens?.hasFlash == true
+                    if (state.isUsingFront && state.screenFlash != 0) {
+                        flashBusy = true
+                        flashScope.launch {
+                            try {
+                                screenFlashOn = true
+                                delay(450L)
+                                val captured = CompletableDeferred<ByteArray>()
+                                controller.capturePhoto { captured.complete(it) }
+                                withTimeoutOrNull(3000L) { captured.await() }?.let(onCapturedBytes)
+                            } finally {
+                                screenFlashOn = false
+                                flashBusy = false
+                            }
+                        }
+                    } else if (!usePulse) {
+                        controller.capturePhoto(onCapturedBytes)
+                    } else {
+                        flashBusy = true
+                        flashScope.launch {
+                            try {
+                                if (state.flashBlinks > 1) {
+                                    controller.setFlashMode(CameraFlashMode.TORCH)
+                                    delay(80L)
+                                    controller.setFlashMode(CameraFlashMode.OFF)
+                                    delay(120L)
+                                }
+                                controller.setFlashMode(CameraFlashMode.TORCH)
+                                delay(state.flashPulseMs.toLong())
+                                val captured = CompletableDeferred<ByteArray>()
+                                controller.capturePhoto { captured.complete(it) }
+                                withTimeoutOrNull(3000L) { captured.await() }?.let(onCapturedBytes)
+                            } finally {
+                                controller.setFlashMode(cameraVm.uiState.value.flashMode)
+                                flashBusy = false
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -827,6 +943,14 @@ fun CameraScreen(
     ) {
         val isLandscapeWindow = maxWidth > maxHeight
 
+        // Tinggi area bawah (zoom, shutter, mode) agar preview berhenti di atas tombol zoom.
+        var bottomHudPx by remember { mutableStateOf(0) }
+        val bottomHudHeight = if (bottomHudPx > 0) {
+            with(LocalDensity.current) { bottomHudPx.toDp() } + 22.dp
+        } else {
+            214.dp
+        }
+
         // Centered Viewfinder Container (default 4:3, rounded 24.dp, zero tint/blur overlay)
         val previewModifier = when (state.aspectRatio) {
             CameraAspectRatio.RATIO_FULL -> Modifier
@@ -838,9 +962,16 @@ fun CameraScreen(
                 } else {
                     state.aspectRatio.widthRatio.toFloat() / state.aspectRatio.heightRatio.toFloat()
                 }
-                Modifier
-                    .align(Alignment.Center)
-                    .fillMaxWidth()
+                val placement = if (isLandscapeWindow) {
+                    Modifier.align(Alignment.Center).fillMaxWidth()
+                } else {
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(top = 56.dp, bottom = bottomHudHeight)
+                }
+                placement
                     .aspectRatio(targetRatio)
                     .clip(RoundedCornerShape(24.dp))
             }
@@ -954,6 +1085,48 @@ fun CameraScreen(
             }
 
             if (state.showGrid) CameraGridOverlay()
+            if (state.showHud) {
+                Text(
+                    text = "${"%.1f".format(state.currentZoomRatio)}×  ·  ${state.frameRateFps} fps  ·  EV ${state.exposureSteps}  ·  ${state.aspectRatio.label}",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 8.dp)
+                        .background(Color(0x99000000), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+            if (state.showCrosshair) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val arm = 18.dp.toPx()
+                    val stroke = 1.5.dp.toPx()
+                    drawLine(Color.White, Offset(center.x - arm, center.y), Offset(center.x + arm, center.y), stroke)
+                    drawLine(Color.White, Offset(center.x, center.y - arm), Offset(center.x, center.y + arm), stroke)
+                }
+            }
+            if (state.showHistogram) {
+                var histogram by remember { mutableStateOf<HistogramData?>(null) }
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        val frame = CompletableDeferred<android.graphics.Bitmap?>()
+                        renderer.requestHistogramFrame { frame.complete(it) }
+                        val bitmap = withTimeoutOrNull(1000L) { frame.await() }
+                        if (bitmap != null) histogram = HistogramData.computeFrom(bitmap)
+                        delay(400L)
+                    }
+                }
+                histogram?.let {
+                    HistogramScopeCard(
+                        data = it,
+                        isIndonesian = isIndonesian,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(top = 52.dp, start = 10.dp)
+                            .width(150.dp)
+                    )
+                }
+            }
             if (state.showLevel) CameraHorizonLevelOverlay(rollDegrees, Modifier.align(Alignment.Center))
 
             if (state.focusIndicatorVisible && state.focusPoint != null) {
@@ -1029,7 +1202,14 @@ fun CameraScreen(
                     onBack()
                 },
                 onControlClick = handleQuickControlAction,
-                onOpenSettingsTray = { cameraVm.setShowControlsTray(true) }
+                onOpenSettingsTray = {
+                    openStabilizerPage = false
+                    cameraVm.setShowControlsTray(true)
+                },
+                onStabilizerHold = {
+                    openStabilizerPage = true
+                    cameraVm.setShowControlsTray(true)
+                }
             )
 
             AnimatedVisibility(visible = state.lensSmudgeWarning && !state.isRecording) {
@@ -1111,6 +1291,10 @@ fun CameraScreen(
             }
         }
 
+        if (screenFlashOn) {
+            Box(Modifier.fillMaxSize().background(if (state.screenFlash == 2) Color(0xFFFFD9A8) else Color.White))
+        }
+
         // Bottom Controls HUD: Smart Zoom Bar -> [Gallery Thumb · Shutter · Flip Camera] -> Mode Switcher BELOW Shutter
         Box(
             modifier = Modifier
@@ -1153,6 +1337,10 @@ fun CameraScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .onSizeChanged {
+                        // Jangan ubah ukuran preview saat merekam atau slider zoom terbuka.
+                        if (!state.isRecording && !state.showZoomSlider) bottomHudPx = it.height
+                    }
             ) {
                 if (!state.isRecording) {
                     SmartZoomControlBar(
@@ -1249,6 +1437,31 @@ fun CameraScreen(
                 isIndonesian = isIndonesian,
                 reduceBlur = reduceBlur,
                 onControlClick = handleQuickControlAction,
+                startAtStabilizer = openStabilizerPage,
+                onToggleCrosshair = cameraVm::toggleCrosshair,
+                onToggleHud = cameraVm::toggleHud,
+                onTogglePeaking = cameraVm::toggleFocusPeaking,
+                onCustomZoomChange = cameraVm::setCustomZoomCurve,
+                onEisSessionChange = cameraVm::setEisSessionType,
+                onToggleLiveStab = cameraVm::toggleLiveStabilization,
+                onScreenFlashChange = cameraVm::setScreenFlash,
+                onToggleNoise = cameraVm::toggleNoiseSuppression,
+                onToggleGlass = cameraVm::toggleGlassPanel,
+                onExportConfig = { exportLauncher.launch("kamera-config.json") },
+                onImportConfig = { importLauncher.launch(arrayOf("*/*")) },
+                onVideoSizeChange = cameraVm::setVideoShortSide,
+                onToggleMirrorFront = cameraVm::toggleMirrorFront,
+                onToggleShutterHaptic = cameraVm::toggleShutterHaptic,
+                onAntibandingChange = cameraVm::setAntibandingMode,
+                onFlashPulseChange = cameraVm::setFlashPulseMs,
+                onFlashBlinksChange = cameraVm::setFlashBlinks,
+                onToggleHistogram = cameraVm::toggleHistogram,
+                onWatermarkChange = cameraVm::setWatermarkStyle,
+                onStabilizerModeChange = cameraVm::setStabilizerMode,
+                onFlashModeChange = { cameraVm.setFlashMode(it, isIndonesian) },
+                onTimerChange = cameraVm::setTimerSeconds,
+                onAspectRatioChange = cameraVm::setAspectRatio,
+                onZoomCurveChange = cameraVm::setZoomCurve,
                 onExposureStepsChange = cameraVm::setExposureSteps,
                 onExtensionModeChange = cameraVm::setExtensionMode,
                 onSaveModeChange = cameraVm::setSaveMode,
